@@ -1,7 +1,7 @@
-from __future__ import annotations
+from __future__ import annotations # non valutare subito le annotazioni di tipo dentro le classi
 from dataclasses import dataclass
 from typing import Literal
-
+from lark import Lark, Token, Tree
 # ============================================================
 # 1. DOMINI SEMANTICI
 # ============================================================
@@ -231,29 +231,144 @@ def allunga(m: Music, fattore: int) -> Music:
 
     return Music(tuple(new_steps))
 
+# ============================================================
+# 3. SINTASSI: GRAMMATICA LARK E AST
+# ============================================================
+
+grammar = r"""
+    ?expr: bin | mono
+    mono: note | rest | number | neg | funapp | paren | var
+    paren: "(" expr ")"
+    bin: expr OP mono
+    neg: "-" mono
+    funapp: IDENTIFIER "(" args ")"
+    args: (expr ("," expr)*)?
+
+    note: NOTE
+    rest: REST
+    number: NUMBER
+    var: IDENTIFIER
+
+    NOTE: /(Do|Re|Mi|Fa|Sol|La|Si)[0-9]/
+    REST: "_"
+    NUMBER: /[0-9]+/
+    OP: "+" | "|" | "-" | "*" | "/" | "%"
+    IDENTIFIER: /(?!(_|(Do|Re|Mi|Fa|Sol|La|Si)[0-9])\b)[a-zA-Z_][a-zA-Z0-9_]*/
+
+    %import common.WS
+    %ignore WS
+"""
+
+parser = Lark(grammar, start="expr")
+
+# --- Nodi dell'AST (albero sintattico astratto) ---
+
+@dataclass(frozen=True)
+# l'etichetta della nota
+class NoteLiteral: 
+    name: str
+    octave: int
+
+
+@dataclass(frozen=True)
+# pausa
+class RestLiteral:
+    pass
+
+
+@dataclass(frozen=True)
+class Number:
+    value: int
+
+
+@dataclass(frozen=True)
+class Var:
+    name: str
+
+
+@dataclass(frozen=True)
+class Negation:
+    expr: Expression
+
+
+@dataclass(frozen=True)
+class BinaryExpression:
+    op: str
+    left: Expression
+    right: Expression
+
+
+@dataclass(frozen=True)
+class FunctionApp:
+    name: str
+    args: list[Expression]
+
+
+type Expression = (
+    NoteLiteral
+    | RestLiteral
+    | Number
+    | Var
+    | Negation
+    | BinaryExpression
+    | FunctionApp
+)
+
+
+# --- Trasformazione da Parse Tree (di Lark) ad AST (nostro) ---
+
+def transform_parse_tree(tree: Tree | str) -> Expression:
+    match tree:
+        case Tree(data="mono", children=[subtree]):
+            return transform_parse_tree(subtree)
+        case Tree(data="paren", children=[subtree]):
+            return transform_parse_tree(subtree)
+        case Tree(data="note", children=[Token(type="NOTE", value=text)]):
+            return NoteLiteral(name=text[:-1], octave=int(text[-1]))
+        case Tree(data="rest", children=[Token(type="REST")]):
+            return RestLiteral()
+        case Tree(data="number", children=[Token(type="NUMBER", value=digits)]):
+            return Number(value=int(digits))
+        case Tree(data="var", children=[Token(type="IDENTIFIER", value=name)]):
+            return Var(name=name)
+        case Tree(data="neg", children=[subtree]):
+            return Negation(expr=transform_parse_tree(subtree))
+        case Tree(data="bin", children=[left, Token(type="OP", value=op), right]):
+            return BinaryExpression(
+                op=op,
+                left=transform_parse_tree(left),
+                right=transform_parse_tree(right),
+            )
+        case Tree(
+            data="funapp",
+            children=[
+                Token(type="IDENTIFIER", value=name),
+                Tree(data="args", children=arg_trees),
+            ],
+        ):
+            args_list: list[Expression] = []
+            for arg_tree in arg_trees:
+                args_list.append(transform_parse_tree(arg_tree))
+            return FunctionApp(name=name, args=args_list)
+        case _:
+            raise ValueError(f"Parse tree inatteso: {tree}")
+
+
+def parse_ast(expression: str) -> Expression:
+    return transform_parse_tree(parser.parse(expression))
+
 
 # ============================================================
-# PROVA VELOCE DEL PASSO 2
+# PROVA VELOCE DEL PASSO 3
 # ============================================================
 
 if __name__ == "__main__":
-    do4 = note_from_name("Do", 4)
-    re4 = note_from_name("Re", 4)
-    mi4 = note_from_name("Mi", 4)
-    la3 = note_from_name("La", 3)
-
-    melodia = concat(concat(do4, re4), mi4)
-    basso = allunga(note_from_name("Do", 3), 2)
-
-    print("Melodia:            ", show_music(melodia))
-    print("Basso lungo x2:     ", show_music(basso))
-    print("Do4 ribattuto:      ", show_music(concat(do4, do4)))
-    print("Do4 tenuto x3:      ", show_music(allunga(do4, 3)))
-    print("Armonia (lungh div):", show_music(harmony(melodia, basso)))
-    print("Accordo Do magg:    ", show_music(maggiore(do4)))
-    print("Accordo La min:     ", show_music(minore(la3)))
-    print("Fa diesis (sharp):  ", show_music(sharp(note_from_name("Fa", 4))))
-    print("Si bemolle (flat):  ", show_music(flat(note_from_name("Si", 4))))
-    print("Trasposta +2:       ", show_music(trasponi(melodia, 2)))
-    print("Staccato:           ", show_music(staccato(melodia)))
-    print("Legato su accordo:  ", show_music(legato(maggiore(do4))))
+    esempi = [
+        "Do4 + Re4 +_",
+        "maggiore(Do4) | Do3",
+        "trasponi(staccato(Do4 + Mi4), -2)",
+        "allunga(Do4, 3) | (La3 + Si3)",
+    ]
+    for src in esempi:
+        print(src)
+        print("  ->", parse_ast(src))
